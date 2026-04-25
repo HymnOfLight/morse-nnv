@@ -143,6 +143,101 @@ def plot_persistence_diagram(
 # --------------------------------------------------------------------------- #
 
 
+def local_persistence(
+    model,
+    base_point,
+    radius: float,
+    n_samples: int = 50,
+    layer: str = "pooled",
+    max_dim: int = 1,
+    threshold: float = 0.05,
+    seed: int = 0,
+):
+    """Local persistent homology around a single test input.
+
+    Sample ``n_samples`` perturbations of ``base_point`` uniformly in an
+    :math:`\\ell_\\infty` ball of side ``radius``, push them through ``model``
+    (with ``return_activations=True``), and compute the Vietoris–Rips
+    persistence of the chosen ``layer``'s activation cloud.
+
+    The Rips threshold is set adaptively to the 15th percentile of the
+    pairwise distance distribution so the complex actually connects up
+    (otherwise the diagram is dominated by noise-level edges).
+
+    Returns
+    -------
+    dict with keys
+
+    * ``diagram``  — list of ``(dim, (birth, death))`` tuples,
+    * ``n_h1_significant`` — count of H1 features with lifetime > ``threshold``,
+    * ``max_h1_lifetime`` — longest H1 bar,
+    * ``max_edge_length`` — Rips threshold actually used.
+    """
+    import torch as _torch
+
+    base_point = _torch.as_tensor(base_point)
+    if base_point.dim() == 1:
+        base_point_b = base_point.unsqueeze(0)
+    else:
+        base_point_b = base_point
+    rng = np.random.default_rng(seed)
+    perturb = rng.uniform(-radius, radius, size=(n_samples,) + tuple(base_point_b.shape[1:]))
+    perturb = perturb.astype(np.float32)
+    perturb_t = _torch.from_numpy(perturb)
+    pts = base_point_b.expand(n_samples, *base_point_b.shape[1:]).to(perturb_t.dtype) + perturb_t
+
+    with _torch.no_grad():
+        out = model(pts, return_activations=True)
+        if isinstance(out, tuple):
+            _, acts = out
+        else:
+            acts = {"pooled": out}
+    if layer not in acts:
+        # Best-effort fallback: pick the last available activation.
+        layer = list(acts.keys())[-1]
+    arr = acts[layer].detach().cpu().numpy()
+    if arr.ndim > 2:
+        arr = arr.reshape(arr.shape[0], -1)
+
+    # Pairwise distances → percentile threshold.
+    if arr.shape[0] < 2:
+        return {
+            "diagram": [],
+            "n_h1_significant": 0,
+            "max_h1_lifetime": 0.0,
+            "max_edge_length": 0.0,
+            "layer": layer,
+        }
+    diffs = arr[:, None, :] - arr[None, :, :]
+    dists = np.sqrt((diffs ** 2).sum(-1))
+    iu = np.triu_indices_from(dists, k=1)
+    d = dists[iu]
+    if d.size == 0:
+        thresh = 1.0
+    else:
+        thresh = float(np.percentile(d, 15))
+        thresh = max(thresh, 1e-6)
+        # Ensure the complex sees long enough edges to close cycles.
+        thresh = max(thresh, float(np.percentile(d, 50)) * 1.1)
+
+    diagram = compute_persistence(arr, max_dim=max_dim, max_edge_length=thresh)
+
+    h1_lives = []
+    for dim, (b, dth) in diagram:
+        if dim != 1:
+            continue
+        if not np.isfinite(dth):
+            continue
+        h1_lives.append(max(0.0, dth - b))
+    return {
+        "diagram": diagram,
+        "n_h1_significant": int(sum(1 for L in h1_lives if L > threshold)),
+        "max_h1_lifetime": float(max(h1_lives) if h1_lives else 0.0),
+        "max_edge_length": float(thresh),
+        "layer": layer,
+    }
+
+
 def total_persistence(diagram: Sequence[PersistencePoint], dim: int = 1) -> float:
     """Sum of (death - birth) across features of a given dimension.
 
