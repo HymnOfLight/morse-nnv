@@ -1,22 +1,13 @@
 # TopoVerify — Lightweight Topological Verification for Transformers
 
-A minimal, reproducible research codebase for **topological verification of
-small neural classifiers**.  Two experiments ship out of the box:
+A minimal, reproducible research codebase for **topological verification of small
+Transformer models**. We use **persistent homology** of layer activations and
+**Morse-theoretic** Hessian analysis at the input to expose structural
+vulnerabilities that gradient-based adversarial training cannot fix.
 
-1. **Two-circles theorem witness.** A 2-D synthetic dataset whose ideal
-   decision boundary is the union of two concentric circles, hence
-   \(H_1 = \mathbb{Z}^2\).  We train a tiny `SquaredMLP`, show that its
-   loss-gradient is essentially zero on the ideal boundary, and verify that
-   the input point cloud admits two dominant H1 generators in its
-   Vietoris–Rips persistence diagram.
-2. **MNIST adversarial-training case study.** We train a tiny binary MNIST
-   Transformer twice (vanilla CE vs. PGD adversarial training, ε=0.1).  We
-   verify that adversarial training reduces the average input-gradient norm
-   by an order of magnitude — the classical "gradient masking" signature —
-   and then we compare PGD against two topology-aware attacks:
-   * a Hessian-eigenvector ("topology-guided") attack, and
-   * a saddle-direction attack built on top of an L-BFGS critical-point
-     finder.
+> Adversarial training flattens local gradients, but the global topology of the
+> decision surface (loops, holes, saddles) can persist. Topological tools detect
+> these "blind spots" even where ∇L ≈ 0.
 
 ## Project Layout
 
@@ -41,6 +32,17 @@ topoverify/
 ├── train_toy.py            # two-circles training
 ├── analyze.py              # --toy or default analysis pipeline
 └── experiments.ipynb       # interactive walkthrough
+├── models/
+│   └── small_transformer.py
+├── topology/
+│   ├── persistence.py
+│   ├── morse.py
+│   └── landscape.py
+├── attacks/
+│   └── gradient_attacks.py
+├── train.py
+├── analyze.py
+└── experiments.ipynb
 ```
 
 ## Setup
@@ -129,3 +131,53 @@ python -m topoverify.analyze --ckpt-dir checkpoints --out results
 * L-BFGS on \(\|\nabla L\|^2\) does not always reach machine zero in
   high-dimensional spaces.  We report the converged norm so users can
   judge how meaningful the Morse index is at each saddle.
+`gudhi` is recommended for full H0+H1 persistence. If it is not installable on
+your platform, the code automatically falls back to a NumPy-only MST-based H0
+estimator (and skips H1) so everything still runs.
+
+## Reproducing the Experiments
+
+```bash
+# 1. Train the standard and adversarially-trained Transformer encoders
+python train.py --epochs 200 --out checkpoints
+
+# 2. Run the full topological analysis + topology-guided attack comparison
+python analyze.py --ckpt-dir checkpoints --out results
+
+# 3. (optional) Open the notebook for interactive plots
+jupyter notebook experiments.ipynb
+```
+
+The defaults use a 2D synthetic "two-moons + spiral mix" dataset of 400 points,
+so the entire pipeline finishes in a few minutes on a laptop CPU.
+
+Outputs (saved to `results/` by default):
+
+* `persistence_*.png` — persistence diagrams per layer for base vs. adv model.
+* `landscape_*.png` — 2D loss / decision-boundary visualizations.
+* `morse_summary.json` — per-sample Morse indices and gradient norms.
+* `attack_summary.json` — minimum perturbation radius found by PGD vs. the
+  topology-guided attack.
+
+## Key Innovations
+
+* **Gradient-agnostic verification.** We probe the loss surface with the
+  Hessian spectrum (Hutchinson's trace estimator) rather than the gradient, so
+  detection is unaffected by gradient masking from adversarial training.
+* **Adversarial training blind spot.** We show that the adversarially-trained
+  model still admits non-trivial \(H_1\) cycles in penultimate-layer
+  activations and high-Morse-index saddles between class manifolds.
+* **Lightweight.** Tiny single-layer 2-head Transformer, 100–400 sample 2D
+  dataset; runs end-to-end on a CPU.
+
+## How the Pieces Fit Together
+
+* `models/small_transformer.py` — a one-block, two-head Transformer encoder for
+  binary classification with hooks on each layer.
+* `topology/persistence.py` — Vietoris–Rips persistent homology of activations.
+* `topology/morse.py` — input-Hessian spectrum, Morse index classification, and
+  a 1-D minimum-energy-path saddle search between two samples.
+* `topology/landscape.py` — 2D contour plots of decision boundaries / loss.
+* `attacks/gradient_attacks.py` — FGSM, PGD, and the topology-guided attack
+  that perturbs along negative-eigenvalue directions of the input Hessian.
+* `train.py` / `analyze.py` — training and analysis drivers.

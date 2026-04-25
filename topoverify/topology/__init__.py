@@ -5,6 +5,7 @@ from .persistence import (
     plot_persistence_diagram,
     total_persistence,
 )
+from .persistence import compute_persistence, plot_persistence_diagram
 from .morse import (
     estimate_hessian_spectrum,
     morse_index,
@@ -19,6 +20,7 @@ __all__ = [
     "n_significant_features",
     "plot_persistence_diagram",
     "total_persistence",
+    "plot_persistence_diagram",
     "estimate_hessian_spectrum",
     "morse_index",
     "gradient_norm",

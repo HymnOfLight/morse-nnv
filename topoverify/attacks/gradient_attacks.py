@@ -19,6 +19,10 @@ import torch
 from torch import nn
 
 from ..topology.morse import find_saddle_between, lanczos_eigendecomp, make_ce_loss
+import torch
+from torch import nn
+
+from ..topology.morse import lanczos_eigendecomp, make_ce_loss
 
 
 # --------------------------------------------------------------------------- #

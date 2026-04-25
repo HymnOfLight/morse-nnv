@@ -322,6 +322,16 @@ def find_saddle_between(
 
     The final Hessian spectrum (top-``k`` eigenpairs by Lanczos) tells us the
     Morse index: number of negative eigenvalues.
+    n_steps: int = 64,
+    refine: bool = True,
+    spectrum_k: int = 8,
+) -> SaddlePoint:
+    """Find an approximate saddle between two samples on the segment [x_a, x_b].
+
+    We sweep ``t ∈ [0, 1]``, evaluate the loss along the segment, and return
+    the local maximum of the loss as a saddle candidate.  This is a 1-D
+    minimum-energy-path proxy: the candidate's Hessian is then characterized
+    so callers can inspect the Morse index.
     """
     model.eval()
     device = next(model.parameters()).device
@@ -354,6 +364,16 @@ def find_saddle_between(
         lo = float(ts[max(best_idx - 1, 0)])
         hi = float(ts[min(best_idx + 1, n_steps - 1)])
         fine = np.linspace(lo, hi, 65)
+    if interior.size == 0:
+        best_idx = 0
+    else:
+        best_idx = int(np.argmax(interior)) + 1
+    t_star = float(ts[best_idx])
+
+    if refine:
+        lo = float(ts[max(best_idx - 1, 0)])
+        hi = float(ts[min(best_idx + 1, n_steps - 1)])
+        fine = np.linspace(lo, hi, 33)
         with torch.no_grad():
             fine_losses = np.array(
                 [float(loss_fn((1 - t) * x_a + t * x_b).item()) for t in fine]
@@ -382,6 +402,17 @@ def find_saddle_between(
     return SaddlePoint(
         x=x_star.detach(),
         t=t_proj,
+
+    x_star = (1 - t_star) * x_a + t_star * x_b
+    g_norm = gradient_norm(loss_fn, x_star)
+    spec = estimate_hessian_spectrum(
+        model, x_star, target_a, k=min(spectrum_k, x_star.numel())
+    )
+    L_star = float(loss_fn(x_star).item())
+
+    return SaddlePoint(
+        x=x_star.detach(),
+        t=t_star,
         loss=L_star,
         grad_norm=g_norm,
         morse_index=spec.morse_index,

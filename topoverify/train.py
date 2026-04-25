@@ -15,6 +15,9 @@ to detect topologically later.
 
 Checkpoints are saved as ``model_base.pt`` and ``model_adv.pt`` in
 ``--out`` (default ``checkpoints/``).
+"""Train two tiny Transformers: standard and PGD-adversarially trained.
+
+Saves checkpoints to ``--out`` (default ``checkpoints/``).
 """
 from __future__ import annotations
 
@@ -27,6 +30,14 @@ import numpy as np
 import torch
 from torch import nn
 
+import os
+from pathlib import Path
+from typing import Tuple
+
+import torch
+from torch import nn
+
+# Allow `python train.py` from the project root or `python -m topoverify.train`.
 if __package__ in (None, ""):
     import sys
 
@@ -39,6 +50,11 @@ else:
     from .attacks.gradient_attacks import pgd_attack
     from .data.mnist import load_mnist_binary
     from .data.synthetic import make_dataset, train_test_split
+    from topoverify.data import make_dataset, train_test_split
+    from topoverify.models.small_transformer import SmallTransformer, TransformerConfig
+else:
+    from .attacks.gradient_attacks import pgd_attack
+    from .data import make_dataset, train_test_split
     from .models.small_transformer import SmallTransformer, TransformerConfig
 
 
@@ -50,6 +66,13 @@ else:
 def evaluate(
     model: nn.Module, x: torch.Tensor, y: torch.Tensor, epsilon: float = 0.0,
     pgd_norm: str = "linf",
+
+
+def evaluate(
+    model: nn.Module,
+    x: torch.Tensor,
+    y: torch.Tensor,
+    epsilon: float = 0.0,
 ) -> Tuple[float, float]:
     """Return (clean_acc, robust_acc_under_pgd_eps)."""
     model.eval()
@@ -58,6 +81,7 @@ def evaluate(
     if epsilon <= 0:
         return float(clean), float(clean)
     x_adv = pgd_attack(model, x, y, epsilon=epsilon, n_steps=20, norm=pgd_norm)
+    x_adv = pgd_attack(model, x, y, epsilon=epsilon, n_steps=20)
     with torch.no_grad():
         robust = (model(x_adv).argmax(-1) == y).float().mean().item()
     return float(clean), float(robust)
@@ -133,6 +157,11 @@ def train_one(
     best_state = None
     epochs_since_improve = 0
 
+    weight_decay: float = 1e-4,
+    log_every: int = 25,
+) -> nn.Module:
+    optim = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+    n = x_train.shape[0]
     for epoch in range(epochs):
         model.train()
         perm = torch.randperm(n)
@@ -162,6 +191,16 @@ def train_one(
                     norm=pgd_norm,
                 )
                 model.train()
+        for i in range(0, n, batch_size):
+            idx = perm[i : i + batch_size]
+            xb, yb = x_train[idx], y_train[idx]
+            if adversarial_eps > 0:
+                model.eval()
+                xb_adv = pgd_attack(
+                    model, xb, yb, epsilon=adversarial_eps, n_steps=pgd_steps
+                )
+                model.train()
+                xb = xb_adv
             optim.zero_grad()
             logits = model(xb)
             loss = nn.functional.cross_entropy(logits, yb)
@@ -195,6 +234,8 @@ def train_one(
 
     if best_state is not None:
         model.load_state_dict(best_state)
+        if (epoch + 1) % log_every == 0 or epoch == epochs - 1:
+            print(f"  epoch {epoch + 1:4d}/{epochs}  loss={total_loss / n:.4f}")
     return model
 
 
@@ -264,6 +305,9 @@ def main():
     parser.add_argument("--mnist-digits", type=int, nargs=2, default=[3, 8])
     parser.add_argument("--n-train", type=int, default=1000)
     parser.add_argument("--n-test", type=int, default=500)
+    parser.add_argument("--dataset", choices=["ring", "moons"], default="ring")
+    parser.add_argument("--n-samples", type=int, default=400)
+    parser.add_argument("--noise", type=float, default=0.07)
     parser.add_argument("--epochs", type=int, default=200)
     parser.add_argument("--lr", type=float, default=3e-3)
     parser.add_argument("--batch-size", type=int, default=64)
@@ -297,6 +341,19 @@ def main():
     print(
         f"  Transformer: hidden_dim={cfg.hidden_dim}  n_heads={cfg.n_heads}  "
         f"n_layers={cfg.n_layers}  input_mode={cfg.input_mode}"
+    print(f"Building dataset: {args.dataset} (n={args.n_samples}, noise={args.noise})")
+    X, y = make_dataset(args.dataset, n_samples=args.n_samples, noise=args.noise, seed=args.seed)
+    x_tr, y_tr, x_te, y_te = train_test_split(X, y, test_frac=0.25, seed=args.seed)
+
+    cfg = TransformerConfig(
+        input_mode="point",
+        seq_len=1,
+        token_dim=2,
+        hidden_dim=64,
+        n_heads=2,
+        n_layers=1,
+        n_classes=2,
+        use_positional=False,
     )
 
     print("\n=== Training base model ===")
@@ -323,6 +380,9 @@ def main():
         f"Base model: clean={base_clean:.3f}  robust@{args.pgd_eps}={base_robust:.3f}  "
         f"avg ‖∇L‖={base_grad:.4e}"
     )
+    )
+    base_clean, base_robust = evaluate(model_base, x_te, y_te, epsilon=args.pgd_eps)
+    print(f"Base model: clean={base_clean:.3f}  robust@{args.pgd_eps}={base_robust:.3f}")
 
     print("\n=== Training adversarially-trained model ===")
     model_adv = SmallTransformer(cfg)
@@ -358,6 +418,9 @@ def main():
         f"\nGradient-norm ratio adv/base = {grad_ratio:.3f}  "
         f"(target: significantly < 1; ideally adv ≲ 5e-3)"
     )
+    )
+    adv_clean, adv_robust = evaluate(model_adv, x_te, y_te, epsilon=args.pgd_eps)
+    print(f"Adv model:  clean={adv_clean:.3f}  robust@{args.pgd_eps}={adv_robust:.3f}")
 
     torch.save(
         {"state_dict": model_base.state_dict(), "config": cfg.__dict__},
@@ -393,6 +456,20 @@ def main():
         {"x_train": x_tr, "y_train": y_tr, "x_val": x_val, "y_val": y_val, "x_test": x_te, "y_test": y_te},
         out_dir / "data.pt",
     )
+
+    summary = {
+        "dataset": args.dataset,
+        "n_samples": args.n_samples,
+        "noise": args.noise,
+        "pgd_eps": args.pgd_eps,
+        "base": {"clean_acc": base_clean, "robust_acc": base_robust},
+        "adv": {"clean_acc": adv_clean, "robust_acc": adv_robust},
+    }
+    with open(out_dir / "train_summary.json", "w") as fh:
+        json.dump(summary, fh, indent=2)
+
+    # Persist the held-out test split so analyze.py uses identical data.
+    torch.save({"x_train": x_tr, "y_train": y_tr, "x_test": x_te, "y_test": y_te}, out_dir / "data.pt")
 
     print(f"\nSaved checkpoints + data + summary to {out_dir.resolve()}")
 

@@ -71,6 +71,8 @@ def plot_decision_landscape(
         except StopIteration:
             param_device = grid.device
     grid = grid.to(param_device)
+    if next(model.parameters()).is_cuda:
+        grid = grid.cuda()
 
     Z = _evaluate_grid(model, grid, mode=mode, target_class=target_class)
     Z = Z.reshape(XX.shape)
