@@ -62,8 +62,15 @@ def plot_decision_landscape(
     XX, YY = np.meshgrid(xs, ys)
     grid_np = np.stack([XX.ravel(), YY.ravel()], axis=-1).astype(np.float32)
     grid = torch.from_numpy(grid_np)
-    if next(model.parameters()).is_cuda:
-        grid = grid.cuda()
+    try:
+        param_device = next(model.parameters()).device
+    except StopIteration:
+        # Models with only buffers (e.g. CircleNet) — pick from buffers.
+        try:
+            param_device = next(model.buffers()).device
+        except StopIteration:
+            param_device = grid.device
+    grid = grid.to(param_device)
 
     Z = _evaluate_grid(model, grid, mode=mode, target_class=target_class)
     Z = Z.reshape(XX.shape)

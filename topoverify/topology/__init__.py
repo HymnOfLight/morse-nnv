@@ -1,4 +1,10 @@
-from .persistence import compute_persistence, plot_persistence_diagram
+from .persistence import (
+    compute_persistence,
+    local_persistence,
+    n_significant_features,
+    plot_persistence_diagram,
+    total_persistence,
+)
 from .morse import (
     estimate_hessian_spectrum,
     morse_index,
@@ -9,7 +15,10 @@ from .landscape import plot_decision_landscape
 
 __all__ = [
     "compute_persistence",
+    "local_persistence",
+    "n_significant_features",
     "plot_persistence_diagram",
+    "total_persistence",
     "estimate_hessian_spectrum",
     "morse_index",
     "gradient_norm",

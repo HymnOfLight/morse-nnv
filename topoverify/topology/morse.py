@@ -255,21 +255,73 @@ class SaddlePoint:
         }
 
 
+def _min_grad_norm_lbfgs(
+    loss_fn: LossFn,
+    x_init: torch.Tensor,
+    n_iters: int = 30,
+    lr: float = 0.05,
+    line_search: str = "strong_wolfe",
+) -> Tuple[torch.Tensor, float]:
+    """L-BFGS on :math:`\\|\\nabla L(x)\\|^2` to converge onto a critical point.
+
+    Following the standard "saddle search" trick, we minimize the *gradient
+    norm squared* rather than the loss itself.  Stationary points of the
+    loss are the global minima of :math:`g(x) = \\|\\nabla L(x)\\|^2`, so
+    L-BFGS naturally drifts onto saddles, minima, or maxima nearby — no
+    sign-flipping or eigen-following required.
+    """
+    x = x_init.detach().clone().requires_grad_(True)
+    opt = torch.optim.LBFGS(
+        [x],
+        lr=lr,
+        max_iter=n_iters,
+        line_search_fn=line_search,
+        tolerance_grad=1e-9,
+        tolerance_change=1e-12,
+    )
+
+    def closure():
+        opt.zero_grad()
+        L = loss_fn(x)
+        grad = torch.autograd.grad(L, x, create_graph=True)[0]
+        g2 = (grad ** 2).sum()
+        g2.backward()
+        return g2
+
+    try:
+        opt.step(closure)
+    except RuntimeError:
+        # L-BFGS can fail on flat regions; just return the initial point.
+        pass
+
+    g_norm = gradient_norm(loss_fn, x.detach())
+    return x.detach(), g_norm
+
+
 def find_saddle_between(
     model: nn.Module,
     x_a: torch.Tensor,
     x_b: torch.Tensor,
     target_a: torch.Tensor,
-    n_steps: int = 64,
-    refine: bool = True,
+    n_steps: int = 20,
     spectrum_k: int = 8,
+    refine_iters: int = 30,
+    bound_to_segment: bool = False,
 ) -> SaddlePoint:
-    """Find an approximate saddle between two samples on the segment [x_a, x_b].
+    """Find a true critical point near the segment [x_a, x_b].
 
-    We sweep ``t ∈ [0, 1]``, evaluate the loss along the segment, and return
-    the local maximum of the loss as a saddle candidate.  This is a 1-D
-    minimum-energy-path proxy: the candidate's Hessian is then characterized
-    so callers can inspect the Morse index.
+    The procedure is the standard two-stage minimum-energy-path proxy:
+
+    1. **Coarse linear scan.** Interpolate ``x(t) = (1 - t) x_a + t x_b``
+       for ``t ∈ [0, 1]`` and pick the ``t*`` that maximises the loss.  This
+       gives a starting point near the inter-class ridge.
+    2. **L-BFGS on gradient-norm.** Starting from ``x(t*)`` we minimise
+       :math:`\\|\\nabla L(x)\\|^2` with L-BFGS (see :func:`_min_grad_norm_lbfgs`).
+       This converges onto an actual critical point — gradient norm becomes
+       (nearly) zero — so the Morse index is well-defined.
+
+    The final Hessian spectrum (top-``k`` eigenpairs by Lanczos) tells us the
+    Morse index: number of negative eigenvalues.
     """
     model.eval()
     device = next(model.parameters()).device
@@ -292,32 +344,44 @@ def find_saddle_between(
             losses[i] = float(loss_fn(x).item())
 
     interior = losses[1:-1]
-    if interior.size == 0:
-        best_idx = 0
-    else:
-        best_idx = int(np.argmax(interior)) + 1
+    best_idx = int(np.argmax(interior)) + 1 if interior.size else 0
     t_star = float(ts[best_idx])
+    x_init = (1 - t_star) * x_a + t_star * x_b
 
-    if refine:
+    if bound_to_segment:
+        # If the user wants the saddle to stay on the segment (1-D MEP),
+        # do a fine search there instead of free L-BFGS.
         lo = float(ts[max(best_idx - 1, 0)])
         hi = float(ts[min(best_idx + 1, n_steps - 1)])
-        fine = np.linspace(lo, hi, 33)
+        fine = np.linspace(lo, hi, 65)
         with torch.no_grad():
             fine_losses = np.array(
                 [float(loss_fn((1 - t) * x_a + t * x_b).item()) for t in fine]
             )
         t_star = float(fine[int(np.argmax(fine_losses))])
+        x_star = (1 - t_star) * x_a + t_star * x_b
+        g_norm = gradient_norm(loss_fn, x_star)
+    else:
+        x_star, g_norm = _min_grad_norm_lbfgs(loss_fn, x_init, n_iters=refine_iters)
 
-    x_star = (1 - t_star) * x_a + t_star * x_b
-    g_norm = gradient_norm(loss_fn, x_star)
     spec = estimate_hessian_spectrum(
         model, x_star, target_a, k=min(spectrum_k, x_star.numel())
     )
-    L_star = float(loss_fn(x_star).item())
+    with torch.no_grad():
+        L_star = float(loss_fn(x_star).item())
+
+    # Estimate of the "fractional t" of the saddle along the segment, for
+    # diagnostic purposes (only meaningful if it stayed close to the line).
+    direction = (x_b - x_a).reshape(-1)
+    norm_dir = direction.norm().item()
+    if norm_dir > 1e-12:
+        t_proj = float(((x_star - x_a).reshape(-1) @ direction).item() / (norm_dir ** 2))
+    else:
+        t_proj = t_star
 
     return SaddlePoint(
         x=x_star.detach(),
-        t=t_star,
+        t=t_proj,
         loss=L_star,
         grad_norm=g_norm,
         morse_index=spec.morse_index,

@@ -5,3 +5,6 @@ __pycache__/
 .venv/
 checkpoints/
 results/
+data_cache/
+checkpoints*/
+results*/
