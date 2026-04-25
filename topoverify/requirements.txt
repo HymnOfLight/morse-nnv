@@ -1,0 +1,10 @@
+torch>=2.0
+torchvision>=0.15
+numpy>=1.24
+scipy>=1.10
+matplotlib>=3.7
+jupyter>=1.0
+# Optional but strongly recommended for full persistent homology features
+# (H0 + H1). If gudhi is unavailable on your platform, the code falls back
+# to an MST-based H0 estimator and skips H1.
+gudhi>=3.8
